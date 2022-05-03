@@ -1,0 +1,133 @@
+* How to Setup MySQL Master/Slave Replication with Existing Data
+
+Steps 
+1. Setup your existing MYSQL server(with data) as a Master
+2. Export all your database and user accounts
+3. Create a slave and import all your data
+4. Start replication
+
+
+** Setting up the Master
+Our current server needs to write a log of everything he’s doing from now on. This log is read later by the slave and contains a collection of statements of what has been executed by the master. Therefore the slave just remembers the position of where he last read the log, and from then onward just does what the master does. Hence the slave ends up being in sync. 
+
+Login to your Master Server as root and edit the MySQL configuration file called /etc/mysql/my.cnf.
+We need to add the following statements to give our master an ID and setup logging:
+
+*
+[mysqld]
+log-bin = mysql-bin
+server-id = 1**
+*
+Save your file and restart MySQL using
+
+To check that your server is logging things, head over to
+
+*/var/lib/mysql*
+
+and see if a file by the name of mysql-bin.000001 has been created. MySQL will write these files in sizes of up to 1GB, then start the next one. Hence it’s worth cleaning out those logs from time to time.
+
+You can also check which file is currently being used by checking mysql-bin.index which contains a list of all log files that have been used over time.
+
+*** Getting the Master Coordinates
+Before we continue, we need to know where the master’s last statement was written in the log. We also need to make sure nobody is writing anything to the master while we look at this.
+
+To do this, login to MySQL from a different session and issue the following command:
+
+*mysql# flush tables with read lock;*
+
+Just so that we’re on the same page here: you now have TWO SSH sessions open, one still connected to your physical server’s OS, and another which shows your MySQL prompt.
+
+Thanks to the above command, database writes cannot be committed to disk for now. Notice that MySQL still works fine and all writes are committed to memory – so there’s no downtime. We like!
+
+Let’s see where the master’s last log entry was:
+
+*mysql# show master status;*
+
+You’ll see something like this:
+
+ File           Position 
+
+ mysql-bin.02   14373677 
+
+With the lock still in place, let’s go back to the first SSH session and dump all databases. Issue the following to create a dump of everything MySQL currently knows:
+
+*
+root# mysqldump --all-databases --user=root --password --master-data > everything.sql
+*
+
+Now that we have everything from the Master, go back to the MySQL session and unlock the tables so writes can be committed to disk again:
+
+
+*mysql# unlock tables;*
+
+Now the Master will start writing to disk again. You can verify this by issuing the “show master status” command again, and you should see that it’s at a different position now.
+
+*** Creating a Replication User
+It is customary to use a dedicated MySQL user to read replication statements from the Master. All this user needs is the “replication slave” privilege. 
+
+Still on the MySQL prompt, the following command should take care of this:
+
+*
+mysql# CREATE USER 'repluser'@'%' IDENTIFIED WITH 'mysql_native_password' BY 'repluser';
+*
+mysql# GRANT REPLICATION SLAVE ON *.* TO 'repluser'@'%';
+*
+You can now quit both sessions; we’re done with the master.
+
+*** Telling your Slave that he’s a Slave
+Just like we configured the Master, we also need to configure the slave. Open a new SSH session and edit /etc/mysql/my.cnf, then give your slave a unique ID:
+
+*
+[mysqld]
+server-id = 2
+*
+It doesn’t have to be just 1 or 2, you can go crazy and use a 10 digit number if you like. Just make sure the master and slave to not have the same ID. Just as before, restart MySQL on the Slave for the change to take effect:
+
+*
+root# service mysqld restart
+*
+Copy that back file named everything.sql to you slave server.
+
+Issue the following command:
+
+*
+root# mysql -p < everything.sql
+*
+This will read in all your databases and user accounts, line by line, from the backup file. 
+
+A note on user accounts: each database has its own directory in /var/lib/mysql - including a database called "mysql". This is MySQL's own database in which it stores users and their privileges. Hence, when you import all your previous databases into the slave, you'll automatically copy all user accounts from the master too.
+
+At the same time, all information about your slave's user accounts prior to the import will be eliminated. Therefore your previous MySQL root password for your Slave will no longer work - as it's been replaced with that of the master.
+
+*** Starting the Replication Station
+With the Master and Slave now more or less in sync, we need to make sure the Slave picks up where the Master's last statement was. Before we go ahead, restart your MySQL Slave - this will avoid syncing issues:
+
+*root# service mysql restart*
+
+All we have to do now is tell the Slave who the Master is and start it. Still on the MySQL prompt, issue the following:
+
+*
+mysql# CHANGE MASTER TO 
+*
+-> MASTER_HOST='10.0.200.48',
+*
+-> MASTER_USER='replicator',
+*
+-> MASTER_PASSWORD='replicator321',
+*
+-> MASTER_PORT=3306,
+*
+-> MASTER_LOG_FILE='mysql-bin.02',
+*
+-> MASTER_LOG_POS=14373677;
+*
+
+*
+mysql# start slave;
+*
+
+To check the replication staus use the below command.
+
+*
+mysql# SHOW SLAVE STATUS;
+*
