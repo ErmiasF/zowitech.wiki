@@ -16,6 +16,7 @@ We need to add the following statements to give our master an ID and setup loggi
 *
 [mysqld]
 log-bin = mysql-bin
+
 server-id = 1
 *
 Save your file and restart MySQL using
